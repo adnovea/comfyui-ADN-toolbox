@@ -97,6 +97,10 @@ Query OpenStreetMap (`Nominatim`) to retrieve latitude and longitude coordinates
 
 ---
 
+**<span style="color:#e64340"><u>IMPORTANT</u></span>**: *The total metadata size, including the workflow, cannot exceed 64 KB. Workflows are often large and may exceed 64 KB on their own. Therefore, verify the workflow size before enabling the `save_workflow` switch. If you encounter errors, check this limit first to ensure both custom data and the workflow can be stored; otherwise, disable workflow saving*.
+
+<br>
+
 ### 6. Workflow Utilities
 
 **Nodes:** `Delay (ADN)`
