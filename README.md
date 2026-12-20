@@ -1,6 +1,6 @@
 # ComfyUI ADN Toolbox
 
-A modular suite of 14 custom nodes for **ComfyUI** designed for image and audio loading/saving, image tonal and color correction, batch processing, EXIF/IPTC/GPS & audio metadata injection, and real-time remote previewing in an external web browser.
+A modular suite of custom nodes for **ComfyUI** designed for image and audio loading/saving, image tonal and color correction and batch processing, EXIF/IPTC/GPS & audio metadata injection.
 
 ---
 
@@ -12,7 +12,6 @@ A modular suite of 14 custom nodes for **ComfyUI** designed for image and audio 
 * **Audio I/O & Metadata**: Load and export audio files (`WAV`, `FLAC`, `OGG`, `MP3`) with inline UI playback, dry-run previewing, ComfyUI workflow embedding, and standard/custom JSON metadata tags.
 * **Image Correction**: Apply non-destructive exposure, contrast, gamma, saturation, sharpness, and color balance adjustments directly within your workflow.
 * **Metadata & Geotagging**: Build structured EXIF/IPTC metadata payloads and resolve geographic coordinates via OpenStreetMap.
-* **Remote Web Preview**: Stream generated images in real time to any local or LAN web browser through an embedded HTTP/WebSocket viewer.
 
 <br>
 
@@ -98,26 +97,7 @@ Query OpenStreetMap (`Nominatim`) to retrieve latitude and longitude coordinates
 
 ---
 
-### 6. Remote Web Browser Preview
-
-**Nodes:** `Image Web Preview (ADN)`
-
-Start a lightweight HTTP and WebSocket server directly from the node to stream rendered batches to a secondary monitor, tablet, or another workstation on your local network. It includes a responsive, multilingual (*15 languages*) Grid/Fullscreen viewer with interactive zoom and pan, filename captions, and hover metadata inspection.
-
-The node also features a button to open the Image Viewer directly, while allowing users to choose the exposed port and toggle LAN access on or off.
-<br>
-
-<p align="center">
-<img src="./docs/remote%20display.jpg?raw=true" width="500" />
-</p>
-
-* *Ideal for dual-display setups or remote tablets, this node allows real-time monitoring of image generation outputs.*
-
-<br>
-
----
-
-### 7. Workflow Utilities
+### 6. Workflow Utilities
 
 **Nodes:** `Delay (ADN)`
 
@@ -144,13 +124,12 @@ Pause workflow execution for a configurable duration (`0.0` to `99.0` seconds) b
 | **Audio Loader (ADN)** | `ADN/Audio io` | Loads a single audio file (`.wav`, `.flac`, `.ogg`, `.mp3`) with duration, sample rate, and metadata.   |
 | **Audio Saver (ADN)**  | `ADN/Audio io` | Saves audio in WAV, FLAC, OGG, or MP3 with inline UI player, dry-run mode, workflow, and JSON metadata. |
 
-### Metadata, Web Preview & Utilities
+### Metadata & Utilities
 
 | Node Name                   | Category        | Description                                                                                        |
 |:--------------------------- |:--------------- |:-------------------------------------------------------------------------------------------------- |
 | **Metadata Builder (ADN)**  | `ADN/data`      | Assembles EXIF, IPTC, and GPS dictionaries for downstream export nodes.                            |
 | **GetOSM Coordinate (ADN)** | `ADN/data`      | Geocodes location strings into GPS coordinates using OpenStreetMap.                                |
-| **Image Web Preview (ADN)** | `ADN/web`       | Broadcasts live JPEG previews over WebSocket to a standalone web viewer.                           |
 | **Delay (ADN)**             | `ADN/Utilities` | Pauses workflow execution (`0.0`–`99.0` s) on any data type while supporting ComfyUI cancellation. |
 
 ---
@@ -180,6 +159,13 @@ Pause workflow execution for a configurable duration (`0.0` to `99.0` seconds) b
    ```
 4. Restart ComfyUI.
 
+<br>
+
+### Upgrade
+
+Updating is not supported. Please delete the existing folder first, then perform a fresh installation..
+<br>
+
 ---
 
 ## Repository Structure
@@ -190,7 +176,8 @@ Pause workflow execution for a configurable duration (`0.0` to `99.0` seconds) b
 +-- image_analysis.py      # Image analysis nodes
 +-- image_io.py            # Image loader & saver nodes
 +-- image_processing.py    # Image processing nodes
-+-- image_websocket.py     # Remote web display node
++-- LICENSE                # Applicable License 
++-- metadata.py            # Meta data tags insertion
 +-- osm_locator.py         # Geo-tagging node
 +-- utilities.py           # Utility nodes
 +-- README.md              # This file
@@ -198,7 +185,6 @@ Pause workflow execution for a configurable duration (`0.0` to `99.0` seconds) b
 +-- requirements.txt       # Python package dependencies
 +-- docs/                  # Workflow screenshots and node documentation
 +-- web/                   # ComfyUI frontend extensions (node buttons & UI hooks)
-+-- web_viewer/            # Standalone HTML/JS/CSS viewer & i18n locale files
 +-- workflows/             # JSON workflow examples
 ```
 
