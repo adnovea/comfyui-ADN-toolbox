@@ -24,8 +24,6 @@ Included Nodes :
     - Image Saver (ADN) : Unified single & batch image saver supporting
       PNG, JPEG, and WebP, inline UI preview, dry-run toggle, workflow
       embedding, and EXIF/XMP.
-    - EXIF Metadata (ADN) : Helper node to build standardized JSON
-      metadata (date, title, city, country, GPS coordinates, description).
 ================================================================================
 """
 
@@ -51,26 +49,40 @@ from comfy.cli_args import args         # Accessing ComfyUI startup flags (e.g.,
 
 
 # ==============================================================================
-# API ROUTE FOR DYNAMIC SUBFOLDER FILE LISTING
+# MODULE CONSTANTS
 # ==============================================================================
-@PromptServer.instance.routes.get("/adn/list_images")
-async def adn_list_images(request):
-    """Return sorted image filenames for a requested subfolder (input, output, or temp)."""
-    folder_spec = request.rel_url.query.get("folder", "input")
-    try:
-        root_type, ui_subfolder, target_dir = _resolve_target_dir(folder_spec)
-        files = []
-        if os.path.isdir(target_dir):
-            for f in sorted(os.listdir(target_dir)):
-                if os.path.isfile(os.path.join(target_dir, f)) and f.lower().endswith(Image_Loader_Node.SUPPORTED_EXT):
-                    files.append(f)
-        return web.json_response({
-            "files": files,
-            "root_type": root_type,
-            "subfolder": ui_subfolder,
-        })
-    except Exception as e:
-        return web.json_response({"files": [], "error": str(e)}, status=400)
+SUPPORTED_EXT = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")
+DEFAULT_INPUT_SUBFOLDER = "input/"
+
+
+# ==============================================================================
+# DIRECTORY FILE LISTING UTILITY & API ROUTE
+# ==============================================================================
+def _list_images_in_dir(target_dir):
+    """Return a sorted list of supported image filenames in target_dir."""
+    if not os.path.isdir(target_dir):
+        return []
+    return sorted([
+        f for f in os.listdir(target_dir)
+        if os.path.isfile(os.path.join(target_dir, f)) and f.lower().endswith(SUPPORTED_EXT)
+    ])
+
+
+if getattr(PromptServer, "instance", None) is not None:
+    @PromptServer.instance.routes.get("/adn/list_images")
+    async def adn_list_images(request):
+        """Return sorted image filenames for a requested subfolder (input, output, or temp)."""
+        folder_spec = request.rel_url.query.get("folder", "input")
+        try:
+            root_type, ui_subfolder, target_dir = _resolve_target_dir(folder_spec)
+            files = _list_images_in_dir(target_dir)
+            return web.json_response({
+                "files": files,
+                "root_type": root_type,
+                "subfolder": ui_subfolder,
+            })
+        except Exception as e:
+            return web.json_response({"files": [], "error": str(e)}, status=400)
 
 
 # ==============================================================================
@@ -117,13 +129,12 @@ def list_subfolders(base_dir, default_folder="."):
                 rel = os.path.relpath(os.path.join(root, d), base_dir).replace("\\", "/")
                 folders.append(rel)
 
-    folders = sorted(list(set(folders)))
+    folders = sorted(set(folders))
 
     if default_folder in folders:
         folders.remove(default_folder)
         folders.insert(0, default_folder)
     return folders
-
 
 def _resolve_target_dir(folder_spec):
     """Resolve a target folder string (e.g., 'input/sub', 'output', 'temp') into (root_type, ui_subfolder, full_path)."""
@@ -145,7 +156,6 @@ def _resolve_target_dir(folder_spec):
         raise ValueError(f"The subfolder must remain in ComfyUI/{root_type}.")
 
     return root_type, ui_subfolder, full_dir
-
 
 
 # ==============================================================================
@@ -198,6 +208,7 @@ def _escape_xml(text):
         .replace("'", "&apos;")
     )
 
+
 def _format_exif_date(date_str):
     """Convert an ISO date string (e.g., 2026-12-08T10:30:00) to EXIF format (2026:12:08 10:30:00)."""
     if not date_str:
@@ -239,7 +250,6 @@ def _xmp_gps_to_deg(xmp_coord_str):
         return round(dec, 6)
     except Exception:
         return None
-
 
 def _build_metadata_payloads(metadata_json, save_workflow, prompt, extra_pnginfo):
     """Build EXIF bytes, XMP bytes, and PNG PngInfo object from user JSON and ComfyUI workflow."""
@@ -611,20 +621,16 @@ def _extract_metadata_json(pil_img):
 # SINGLE IMAGE LOADER NODE CLASS
 # ==============================================================================
 class Image_Loader_Node:
-
     """Node for loading a single image from ComfyUI/input, output, or temp subfolders."""
-    
+
     DESCRIPTION = "Loads a single image from ComfyUI input, output, or temp subfolders along with its filename and embedded EXIF/XMP metadata."
-    
-    DEFAULT_SUBFOLDER = "input/"
-    SUPPORTED_EXT = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")
 
     @classmethod
     def _resolve_image_path(cls, sub_folder, image_file):
         """Resolve full image path from sub_folder and image_file (supporting annotated ComfyUI uploads)."""
         _, _, target_dir = _resolve_target_dir(sub_folder)
         candidate_in_folder = os.path.normpath(os.path.join(target_dir, image_file))
-        if candidate_in_folder.startswith(target_dir) and os.path.isfile(candidate_in_folder):
+        if os.path.commonpath([target_dir, candidate_in_folder]) == target_dir and os.path.isfile(candidate_in_folder):
             return candidate_in_folder
 
         # Fallback if image_file includes a relative path from input/ or an upload annotation [input]/[output]/[temp]
@@ -635,17 +641,14 @@ class Image_Loader_Node:
 
     @classmethod
     def INPUT_TYPES(cls):
-        in_folders = list_all_target_folders(cls.DEFAULT_SUBFOLDER)
+        in_folders = list_all_target_folders(DEFAULT_INPUT_SUBFOLDER)
         files = []
 
         for folder_spec in in_folders:
             _, _, target_dir = _resolve_target_dir(folder_spec)
-            if os.path.isdir(target_dir):
-                for f in sorted(os.listdir(target_dir)):
-                    if os.path.isfile(os.path.join(target_dir, f)) and f.lower().endswith(cls.SUPPORTED_EXT):
-                        files.append(f)
+            files.extend(_list_images_in_dir(target_dir))
 
-        files = sorted(list(set(files)))
+        files = sorted(set(files))
         if not files:
             files = ["no_image.jpg"]
 
@@ -686,22 +689,17 @@ class Image_Loader_Node:
         return f"Invalid image file: {image_file} in {sub_folder}"
 
 
-
 # ==============================================================================
 # SEQUENTIAL BATCH IMAGE LOADER NODE CLASS
 # ==============================================================================
 class Image_Loader_Batch_Node:
-
     """Node for sequential batch loading of images within a specified subfolder (1-based indexing)."""
-    
+
     DESCRIPTION = "Sequentially loads images from a subfolder one by one using auto-queued batch execution or single-index test mode."
-    
-    DEFAULT_SUBFOLDER = "input/"
-    SUPPORTED_EXT = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")
 
     @classmethod
     def INPUT_TYPES(cls):
-        in_folders = list_all_target_folders(cls.DEFAULT_SUBFOLDER)
+        in_folders = list_all_target_folders(DEFAULT_INPUT_SUBFOLDER)
         return {
             "required": {
                 "sub_folder": (in_folders,),
@@ -766,10 +764,7 @@ class Image_Loader_Batch_Node:
         if not os.path.isdir(in_dir):
             raise FileNotFoundError(f"Folder not found: {in_dir}")
 
-        files = sorted([
-            f for f in os.listdir(in_dir)
-            if os.path.isfile(os.path.join(in_dir, f)) and f.lower().endswith(self.SUPPORTED_EXT)
-        ])
+        files = _list_images_in_dir(in_dir)
         if not files:
             raise ValueError(f"No supported image found in: {in_dir}")
 
@@ -783,7 +778,6 @@ class Image_Loader_Batch_Node:
             filename = files[start_zero_idx]
         else:
             if max_count == 0:
-                print(f"[ADN Batch] image_number=0 specified, skipping batch in '{sub_folder}'.")
                 return (torch.zeros((1, 64, 64, 3), dtype=torch.float32), "", "", False)
 
             if start_zero_idx < 0 or start_zero_idx >= total_files:
@@ -794,23 +788,13 @@ class Image_Loader_Batch_Node:
 
             current_idx = start_zero_idx if int(_step_index) < 0 else int(_step_index)
             if current_idx >= end_zero_idx:
-                print(f"[ADN Batch] Batch limit reached for '{sub_folder}'.")
                 return (torch.zeros((1, 64, 64, 3), dtype=torch.float32), "", "", False)
 
             filename = files[current_idx]
             next_idx = current_idx + 1
-            processed_so_far = current_idx - start_zero_idx + 1
-            target_total = end_zero_idx - start_zero_idx
-
-            print(
-                f"[ADN Batch] Processing image {current_idx + 1}/{total_files} "
-                f"(batch {processed_so_far}/{target_total}): {filename}"
-            )
 
             if next_idx < end_zero_idx:
                 self._queue_next_image(prompt, extra_pnginfo, unique_id, next_idx)
-            else:
-                print(f"[ADN Batch] Finished batch in '{sub_folder}' ({target_total} image(s) processed).")
 
         img_path = os.path.join(in_dir, filename)
         raw_img = Image.open(img_path)
@@ -834,13 +818,13 @@ class Image_Loader_Batch_Node:
     ):
         return f"{sub_folder}_{process_batch}_{image_start}_{image_number}_{_step_index}"
 
+
 # ==============================================================================
 # UNIFIED IMAGE SAVER NODE CLASS (SINGLE, BATCH, MULTI-FORMAT, PREVIEW & METADATA)
 # ==============================================================================
 class Image_Saver_Node:
-
     """Unified node for saving single or batch images (PNG, JPEG, WebP) with inline UI preview, dry-run mode, workflow, and EXIF/XMP metadata."""
-    
+
     DESCRIPTION = "Saves single or batch images in PNG, JPEG, or WebP format with inline UI preview, dry-run mode, workflow embedding, and EXIF/XMP metadata."
 
     @classmethod
@@ -872,10 +856,15 @@ class Image_Saver_Node:
     OUTPUT_NODE = True
     CATEGORY = "ADN/Image io"
 
+    @staticmethod
+    def _tensor_to_pil(img_tensor):
+        """Convert a single image tensor [H, W, C] in [0, 1] range to a uint8 PIL Image."""
+        img_array = np.clip(255.0 * img_tensor.cpu().numpy(), 0, 255).astype(np.uint8)
+        return Image.fromarray(img_array)
+
     def _write_single_file(self, img_tensor, out_path, file_type, quality, exif_bytes, xmp_bytes, png_info):
         """Convert a single image tensor [H, W, C] and save it to disk with format-specific options and metadata."""
-        img_array = np.clip(255.0 * img_tensor.cpu().numpy(), 0, 255).astype(np.uint8)
-        pil_img = Image.fromarray(img_array)
+        pil_img = self._tensor_to_pil(img_tensor)
 
         if file_type == "png":
             save_kwargs = {"optimize": True}
@@ -900,7 +889,6 @@ class Image_Saver_Node:
             if xmp_bytes is not None:
                 save_kwargs["xmp"] = xmp_bytes
             pil_img.save(out_path, format="WEBP", **save_kwargs)
-
 
     def save_images(
         self,
@@ -987,11 +975,10 @@ class Image_Saver_Node:
             for idx in range(batch_size):
                 temp_filename = f"adn_preview_{rand_id}_{idx}.png"
                 temp_path = os.path.join(temp_dir, temp_filename)
-                img_array = np.clip(255.0 * image[idx].cpu().numpy(), 0, 255).astype(np.uint8)
                 save_kwargs = {"compress_level": 1}
                 if temp_png_info is not None:
                     save_kwargs["pnginfo"] = temp_png_info
-                Image.fromarray(img_array).save(temp_path, format="PNG", **save_kwargs)
+                self._tensor_to_pil(image[idx]).save(temp_path, format="PNG", **save_kwargs)
                 ui_images.append({
                     "filename": temp_filename,
                     "subfolder": "",
@@ -1007,74 +994,16 @@ class Image_Saver_Node:
 
 
 # ==============================================================================
-# METADATA JSON BUILDER NODE CLASS
-# ==============================================================================
-class Image_Metadata_Builder_Node:
-
-    """Generic helper node to add or override a key-value pair in a metadata JSON string."""
-
-    DESCRIPTION = "Adds or updates a custom key-value pair inside an existing or new JSON metadata string."
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "metadata_key": ("STRING", {"default": "", "multiline": False}),
-                "metadata_value": ("STRING", {"default": "", "multiline": False}),
-            },
-            "optional": {
-                "metadata_json": ("STRING", {"forceInput": True}),
-            },
-        }
-
-    RETURN_TYPES = ("STRING",)
-    RETURN_NAMES = ("metadata_json",)
-    FUNCTION = "build_metadata_json"
-    CATEGORY = "ADN/Image data"
-
-    def build_metadata_json(
-        self,
-        metadata_key,
-        metadata_value,
-        metadata_json=None,
-    ):
-        metadata = {}
-
-        # Load base metadata from optional JSON input if provided
-        if metadata_json and isinstance(metadata_json, str) and metadata_json.strip():
-            try:
-                parsed = json.loads(metadata_json)
-                if isinstance(parsed, dict):
-                    metadata.update(parsed)
-            except Exception as e:
-                print(f"[Image_Metadata_Builder_Node] Error parsing input metadata_json: {e}")
-
-        # Add or update the key-value pair if both key and value are non-empty
-        clean_key = metadata_key.strip()
-        clean_value = metadata_value.strip()
-
-        if clean_key and clean_value:
-            metadata[clean_key] = clean_value
-
-        if not metadata:
-            return ("",)
-
-        return (json.dumps(metadata, ensure_ascii=False),)
-
-
-# ==============================================================================
 # COMFYUI NODE REGISTRATION MAPPINGS
 # ==============================================================================
 NODE_CLASS_MAPPINGS = {
     "ADN_Image_Loader_Node": Image_Loader_Node,
     "ADN_Image_Loader_Batch_Node": Image_Loader_Batch_Node,
     "ADN_Image_Saver_Node": Image_Saver_Node,
-    "ADN_Image_Metadata_Builder_Node": Image_Metadata_Builder_Node,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "ADN_Image_Loader_Node": "Image Loader (ADN)",
     "ADN_Image_Loader_Batch_Node": "Batch Image Loader (ADN)",
     "ADN_Image_Saver_Node": "Image Saver (ADN)",
-    "ADN_Image_Metadata_Builder_Node": "Metadata Builder (ADN)",
 }

@@ -52,6 +52,7 @@ function getHoverTooltip() {
             objectFit: "contain",
             margin: "0 auto",
         });
+        hoverImg.onerror = () => hideHoverPreview();
 
         hoverLabel = document.createElement("div");
         Object.assign(hoverLabel.style, {
@@ -102,7 +103,6 @@ function renderNodePreview(node, filename, subfolder, rootType) {
     const img = new Image();
     img.onload = () => {
         node.imgs = [img];
-//        node.setSizeForImage?.();  // OBSOLETE
         node.setDirtyCanvas(true, true);
     };
     img.onerror = () => {
@@ -239,8 +239,99 @@ api.addEventListener("executing", ({ detail }) => {
 
 // Register the ComfyUI frontend extension using the post-creation nodeCreated hook
 app.registerExtension({
+
     name: "ADN.ImageLoaderDynamicPreview",
+    
     nodeCreated(node) {
+
+        // Helper to cleanly update a widget value via BaseWidget.setValue or fallback
+        const setWidgetValueSafe = (widget, newValue) => {
+            if (!widget) return;
+            if (typeof widget.setValue === "function") {
+                widget.setValue(newValue, { e: null, node, canvas: app.canvas });
+            } else {
+                widget.value = newValue;
+            }
+        };
+    
+        // =====================================================================
+        // 1. SINGLE IMAGE LOADER NODE (ADN_Image_Loader_Node)
+        // =====================================================================
+        if (node.comfyClass === "ADN_Image_Loader_Node") {
+            const folderWidget = node.widgets?.find((w) => w.name === "sub_folder");
+            const fileWidget = node.widgets?.find((w) => w.name === "image_file");
+            if (!folderWidget || !fileWidget) return;
+
+            node._adnFolderState = {
+                rootType: "input",
+                subfolder: "",
+                files: [],
+            };
+
+            const refreshSingleFolder = async (preserveCurrentSelection = false) => {
+                const folderSpec = folderWidget.value || "input";
+                try {
+                    const resp = await api.fetchApi(
+                        `/adn/list_images?folder=${encodeURIComponent(folderSpec)}`
+                    );
+                    if (!resp.ok) return;
+                    const data = await resp.json();
+                    const files = data.files && data.files.length > 0 ? data.files : ["no_image.jpg"];
+
+                    node._adnFolderState = {
+                        rootType: data.root_type || "input",
+                        subfolder: data.subfolder || "",
+                        files: files,
+                    };
+                    activeHoverContext = node._adnFolderState;
+
+                    if (fileWidget.options) {
+                        fileWidget.options.values = files;
+                    }
+
+                    const currentFile = fileWidget.value;
+                    const nextFile = preserveCurrentSelection && files.includes(currentFile)
+                        ? currentFile
+                        : files[0];
+
+                    setWidgetValueSafe(fileWidget, nextFile);
+                    renderNodePreview(
+                        node,
+                        nextFile,
+                        node._adnFolderState.subfolder,
+                        node._adnFolderState.rootType
+                    );
+                } catch (err) {
+                    console.error("[ADN] Failed to fetch subfolder images:", err);
+                }
+            };
+
+            const origOnSelected = node.onSelected;
+            node.onSelected = function () {
+                if (origOnSelected) origOnSelected.apply(this, arguments);
+                activeHoverContext = node._adnFolderState;
+            };
+
+            const origOnMouseDown = node.onMouseDown;
+            node.onMouseDown = function () {
+                activeHoverContext = node._adnFolderState;
+                if (origOnMouseDown) return origOnMouseDown.apply(this, arguments);
+            };
+
+            watchWidgetValue(folderWidget, () => refreshSingleFolder(false));
+            watchWidgetValue(fileWidget, (newFile) => {
+                activeHoverContext = node._adnFolderState;
+                renderNodePreview(
+                    node,
+                    newFile,
+                    node._adnFolderState.subfolder,
+                    node._adnFolderState.rootType
+                );
+            });
+
+            setTimeout(() => refreshSingleFolder(true), 100);
+        }
+    
         // =====================================================================
         // 2. BATCH IMAGE LOADER NODE (ADN_Image_Loader_Batch_Node)
         // =====================================================================
@@ -250,16 +341,6 @@ app.registerExtension({
             const indexWidget = node.widgets?.find((w) => w.name === "image_start");
             const countWidget = node.widgets?.find((w) => w.name === "image_number");
             if (!folderWidget || !indexWidget) return;
-
-            // Helper to cleanly update a widget value via BaseWidget.setValue or fallback
-            const setWidgetValueSafe = (widget, newValue) => {
-                if (!widget) return;
-                if (typeof widget.setValue === "function") {
-                    widget.setValue(newValue, { e: null, node, canvas: app.canvas });
-                } else {
-                    widget.value = newValue;
-                }
-            };
 
             node._adnBatchState = {
                 rootType: "input",
@@ -345,128 +426,6 @@ app.registerExtension({
                 setWidgetValueSafe(batchModeWidget, false);
                 refreshBatchFolder(1);
                 node.setDirtyCanvas(true, true);
-            });
-
-            // Watch manual image_start changes (1-based typing, arrows, or mouse drag)
-            watchWidgetValue(indexWidget, (value) => {
-                node._adnBatchState.batchStep = -1;
-                if (node._adnBatchState.files.length > 0) {
-                    updateBatchPreviewByIndex(value);
-                } else {
-                    refreshBatchFolder(value);
-                }
-            });
-
-            // Reset tracked batch step when image_number changes
-            if (countWidget) {
-                watchWidgetValue(countWidget, () => {
-                    node._adnBatchState.batchStep = -1;
-                });
-            }
-
-            // Reset tracked batch step when switching between TEST and BATCH modes
-            if (batchModeWidget) {
-                watchWidgetValue(batchModeWidget, () => {
-                    node._adnBatchState.batchStep = -1;
-                    updateBatchPreviewByIndex(indexWidget.value);
-                });
-            }
-
-            // Initial synchronization once node values are hydrated
-            setTimeout(() => refreshBatchFolder(indexWidget.value), 100);
-        }
-
-
-        // =====================================================================
-        // 2. BATCH IMAGE LOADER NODE (ADN_Image_Loader_Batch_Node)
-        // =====================================================================
-        if (node.comfyClass === "ADN_Image_Loader_Batch_Node") {
-            const folderWidget = node.widgets?.find((w) => w.name === "sub_folder");
-            const batchModeWidget = node.widgets?.find((w) => w.name === "process_batch");
-            const indexWidget = node.widgets?.find((w) => w.name === "image_start");
-            const countWidget = node.widgets?.find((w) => w.name === "image_number");
-            if (!folderWidget || !indexWidget) return;
-
-            node._adnBatchState = {
-                rootType: "input",
-                subfolder: "",
-                files: [],
-                batchStep: -1, // 0-based internal step index
-            };
-
-            // Renders the image matching the 1-based user index (or clears preview if out of bounds)
-            const updateBatchPreviewByIndex = (oneBasedIndex) => {
-                const files = node._adnBatchState.files;
-                const zeroIdx = Math.floor(Number(oneBasedIndex) || 1) - 1;
-                if (!files || files.length === 0 || zeroIdx < 0 || zeroIdx >= files.length) {
-                    renderNodePreview(node, null, "", "input");
-                    return;
-                }
-                const filename = files[zeroIdx];
-                renderNodePreview(
-                    node,
-                    filename,
-                    node._adnBatchState.subfolder,
-                    node._adnBatchState.rootType
-                );
-            };
-
-            // Fetches the sorted file list for the selected sub_folder and updates preview
-            const refreshBatchFolder = async (overrideOneBasedIndex = null) => {
-                const folderSpec = folderWidget.value || "input";
-                try {
-                    const resp = await api.fetchApi(
-                        `/adn/list_images?folder=${encodeURIComponent(folderSpec)}`
-                    );
-                    if (!resp.ok) {
-                        console.error("[ADN] /adn/list_images returned HTTP", resp.status);
-                        return;
-                    }
-                    const data = await resp.json();
-                    node._adnBatchState.rootType = data.root_type || "input";
-                    node._adnBatchState.subfolder = data.subfolder || "";
-                    node._adnBatchState.files = data.files || [];
-
-                    const idxToShow = overrideOneBasedIndex !== null ? overrideOneBasedIndex : indexWidget.value;
-                    updateBatchPreviewByIndex(idxToShow);
-                } catch (err) {
-                    console.error("[ADN] Failed to fetch batch subfolder images:", err);
-                }
-            };
-
-            // Called when ComfyUI executes this node (handles both TEST mode and auto-queued BATCH steps)
-            node._adnSyncBatchExecution = async () => {
-                const isBatch = Boolean(batchModeWidget?.value);
-                if (!isBatch) {
-                    node._adnBatchState.batchStep = -1;
-                    await refreshBatchFolder(indexWidget.value);
-                    return;
-                }
-
-                const startZeroIdx = Math.max(0, Math.floor(Number(indexWidget.value) || 1) - 1);
-                const maxCount = countWidget ? Math.floor(Number(countWidget.value)) : -1;
-
-                // Advance tracked 0-based batch step across auto-queued iterations
-                if (node._adnBatchState.batchStep < 0) {
-                    node._adnBatchState.batchStep = startZeroIdx;
-                } else {
-                    node._adnBatchState.batchStep += 1;
-                }
-
-                await refreshBatchFolder(node._adnBatchState.batchStep + 1);
-
-                // Reset step counter once folder end or image_number limit is reached
-                const total = node._adnBatchState.files.length;
-                const endZeroIdx = maxCount < 0 ? total : Math.min(total, startZeroIdx + Math.max(0, maxCount));
-                if (total > 0 && node._adnBatchState.batchStep >= endZeroIdx - 1) {
-                    node._adnBatchState.batchStep = -1;
-                }
-            };
-
-            // Watch sub_folder changes via BaseWidget.setValue
-            watchWidgetValue(folderWidget, () => {
-                node._adnBatchState.batchStep = -1;
-                refreshBatchFolder(indexWidget.value);
             });
 
             // Watch manual image_start changes (1-based typing, arrows, or mouse drag)
