@@ -28,12 +28,11 @@ Included Nodes :
 import io                       # In-memory byte buffers for PyAV audio container encoding
 import os                       # File path operations and directory scanning
 import re                       # Regular expressions for date formatting and tag parsing
-import json                     # JSON parsing and serialization for metadata payloads
+import base64                   # Base64 encoding for OGG METADATA_BLOCK_PICTURE tags
 import shutil                   # Locating external executables such as ffmpeg/ffprobe
 import random                   # Random ID generation for temporary dry-run preview files
 import tempfile                 # Temporary WAV staging when transcoding via FFmpeg
 import subprocess               # Invoking FFmpeg/FFprobe for MP3 encoding and tag reading
-from datetime import datetime   # ISO date parsing and timestamp normalization
 
 import av                       # Native PyAV audio encoding and container muxing (OGG/Vorbis)
 import torch                    # PyTorch tensor creation for ComfyUI AUDIO outputs
@@ -45,6 +44,15 @@ from aiohttp import web         # HTTP JSON responses for custom ComfyUI API rou
 import folder_paths             # ComfyUI directory resolution (input, output, temp)
 from server import PromptServer # Registering custom API routes
 from comfy.cli_args import args # Accessing ComfyUI startup flags (e.g., --disable-metadata)
+
+from .audio_md import (
+    _build_audio_tags,
+    _extract_audio_metadata_json,
+    _build_flac_picture_block,
+    _inject_flac_picture_block,
+    _inject_wav_id3_chunk,
+    _inject_mp3_id3v2,
+)
 
 
 # ==============================================================================
@@ -143,168 +151,6 @@ def _resolve_target_dir(folder_spec):
 
     return root_type, ui_subfolder, full_dir
 
-# ==============================================================================
-# HELPER FUNCTIONS FOR AUDIO METADATA & WORKFLOW SERIALIZATION
-# ==============================================================================
-def _normalize_date_str(date_str):
-    """Normalize an ISO or partial date string into a clean YYYY-MM-DD or ISO-8601 string."""
-    if not date_str:
-        return None
-    clean_str = str(date_str).strip()
-    if len(clean_str) == 19 and clean_str[4] == ":" and clean_str[7] == ":":
-        return f"{clean_str[:4]}-{clean_str[5:7]}-{clean_str[8:10]}T{clean_str[11:19]}"
-    try:
-        dt = datetime.fromisoformat(clean_str.replace("Z", "+00:00"))
-        return dt.strftime("%Y-%m-%dT%H:%M:%S")
-    except ValueError:
-        try:
-            dt = datetime.strptime(clean_str[:10], "%Y-%m-%d")
-            return dt.strftime("%Y-%m-%d")
-        except ValueError:
-            return clean_str
-
-
-def _clean_json_values(obj):
-    """Recursively replace non-standard JSON floats (NaN, Infinity, -Infinity) with None (null)."""
-    if isinstance(obj, float):
-        return None if (obj != obj or obj == float("inf") or obj == float("-inf")) else obj
-    if isinstance(obj, dict):
-        return {k: _clean_json_values(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_clean_json_values(v) for v in obj]
-    return obj
-
-
-def _build_audio_tags(metadata_json, save_workflow, prompt, extra_pnginfo):
-    """Build a flat dictionary of standard audio tags and separate ComfyUI workflow/prompt tags."""
-    tags = {}
-
-    # 1. Process user-provided JSON metadata (standard keys + arbitrary custom keys)
-    if metadata_json and isinstance(metadata_json, str) and metadata_json.strip():
-        try:
-            raw_meta = json.loads(metadata_json)
-            if isinstance(raw_meta, dict):
-                key_aliases = {
-                    "title": "title",
-                    "author": "artist",
-                    "date": "date",
-                    "country": "country",
-                    "style": "genre",
-                }
-                for raw_key, raw_val in raw_meta.items():
-                    if raw_val is None or str(raw_val).strip() == "":
-                        continue
-                    clean_key = str(raw_key).strip().lower()
-                    clean_val = str(raw_val).strip()
-
-                    if clean_key == "date":
-                        clean_val = _normalize_date_str(clean_val)
-
-                    mapped_tag = key_aliases.get(clean_key, clean_key)
-                    tags[mapped_tag] = clean_val
-
-                    if clean_key in ("author", "style"):
-                        tags[clean_key] = clean_val
-
-        except Exception as e:
-            print(f"[Audio_Saver_Node] Error parsing metadata_json: {e}")
-
-    # 2. Process ComfyUI Workflow & Prompt metadata as separate tags (required for ComfyUI drag-and-drop)
-    if save_workflow and not args.disable_metadata:
-        if prompt is not None:
-            if isinstance(prompt, str):
-                tags["prompt"] = prompt
-            else:
-                clean_prompt = _clean_json_values(prompt)
-                tags["prompt"] = json.dumps(clean_prompt, ensure_ascii=True, separators=(",", ":"))
-
-        if extra_pnginfo is not None:
-            for key, value in extra_pnginfo.items():
-                if isinstance(value, str):
-                    tags[str(key).lower()] = value
-                else:
-                    clean_value = _clean_json_values(value)
-                    tags[str(key).lower()] = json.dumps(clean_value, ensure_ascii=True, separators=(",", ":"))
-
-    return tags
-
-
-def _probe_ffmpeg_tags(audio_path):
-    """Extract container metadata tags via ffprobe if available (useful for MP3/OGG/WAV)."""
-    ffprobe_bin = shutil.which("ffprobe")
-    if not ffprobe_bin:
-        return {}
-    try:
-        cmd = [
-            ffprobe_bin,
-            "-v", "quiet",
-            "-print_format", "json",
-            "-show_format",
-            audio_path,
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-        if res.returncode == 0 and res.stdout:
-            data = json.loads(res.stdout)
-            return data.get("format", {}).get("tags", {}) or {}
-    except Exception as e:
-        print(f"[Audio_Loader_Node] ffprobe metadata read warning: {e}")
-    return {}
-
-
-def _extract_audio_metadata_json(audio_path):
-    """Extract standard and custom tags from an audio file and return a standardized JSON string."""
-    raw_tags = {}
-
-    # 1. Read tags via soundfile (supports WAV, FLAC, OGG, and MP3 in newer libsndfile)
-    try:
-        info = sf.info(audio_path)
-        sf_dict = info.extra_info_dict() if hasattr(info, "extra_info_dict") else {}
-        if sf_dict:
-            raw_tags.update(sf_dict)
-    except Exception:
-        pass
-
-    # 2. Supplement or fallback with ffprobe (essential for MP3 ID3v2 tags)
-    if not raw_tags:
-        raw_tags.update(_probe_ffmpeg_tags(audio_path))
-
-    if not raw_tags:
-        return ""
-
-    # Normalize tag keys back to ADN schema (title, author, date, country, style + custom keys)
-    reverse_aliases = {
-        "title": "title",
-        "artist": "author",
-        "author": "author",
-        "date": "date",
-        "year": "date",
-        "country": "country",
-        "genre": "style",
-        "style": "style",
-    }
-    ignored_technical_tags = {
-        "encoder", "encoded_by", "comment", "description",
-        "major_brand", "minor_version", "compatible_brands",
-        "prompt", "workflow",
-    }
-
-    metadata = {}
-
-    metadata = {}
-    for k, v in raw_tags.items():
-        if v is None or str(v).strip() == "":
-            continue
-        norm_k = str(k).strip().lower()
-        if norm_k in ignored_technical_tags:
-            continue
-        target_k = reverse_aliases.get(norm_k, norm_k)
-        if target_k not in metadata:
-            metadata[target_k] = str(v).strip()
-
-    if not metadata:
-        return ""
-
-    return json.dumps(metadata, ensure_ascii=False)
 
 # ==============================================================================
 # AUDIO DECODING & ENCODING BACKEND HELPERS (SOUNDFILE / TORCHAUDIO / FFMPEG)
@@ -354,76 +200,6 @@ def _load_audio_waveform(audio_path):
         if os.path.exists(tmp_wav.name):
             os.remove(tmp_wav.name)
 
-
-def _build_id3v2_bytes(tags):
-    """Serialize a dictionary of tags into an ID3v2.3 binary payload (UTF-8 TXXX frames + standard frames)."""
-    std_frames = {"title": b"TIT2", "artist": b"TPE1", "date": b"TDRC", "genre": b"TCON"}
-    frames_data = bytearray()
-
-    for k, v in tags.items():
-        if v is None or str(v) == "":
-            continue
-        clean_k = str(k).strip().lower()
-        val_bytes = str(v).encode("utf-8")
-
-        if clean_k in std_frames:
-            # Encoding 0x03 (UTF-8) + text bytes
-            payload = b"\x03" + val_bytes
-            frame_id = std_frames[clean_k]
-        else:
-            # User-defined TXXX frame: Encoding 0x03 + key + \x00 + value
-            payload = b"\x03" + clean_k.encode("utf-8") + b"\x00" + val_bytes
-            frame_id = b"TXXX"
-
-        frames_data += frame_id + len(payload).to_bytes(4, "big") + b"\x00\x00" + payload
-
-    # Synchsafe 28-bit size encoding for ID3v2 header
-    size = len(frames_data)
-    synchsafe = bytes([
-        (size >> 21) & 0x7F,
-        (size >> 14) & 0x7F,
-        (size >> 7) & 0x7F,
-        size & 0x7F,
-    ])
-    return b"ID3\x03\x00\x00" + synchsafe + bytes(frames_data)
-
-
-def _inject_wav_id3_chunk(wav_path, tags):
-    """Append a standard RIFF 'id3 ' chunk containing ID3v2.3 metadata and ComfyUI workflow to a WAV file."""
-    if not tags:
-        return
-    id3_bytes = _build_id3v2_bytes(tags)
-    chunk_size = len(id3_bytes)
-    pad = b"\x00" if (chunk_size % 2 == 1) else b""
-
-    with open(wav_path, "r+b") as f:
-        header = f.read(12)
-        if len(header) < 12 or header[:4] != b"RIFF" or header[8:12] != b"WAVE":
-            return
-        f.seek(0, os.SEEK_END)
-        f.write(b"id3 " + chunk_size.to_bytes(4, "little") + id3_bytes + pad)
-        total_size = f.tell() - 8
-        f.seek(4)
-        f.write(total_size.to_bytes(4, "little"))
-
-
-def _inject_mp3_id3v2(mp3_path, tags):
-    """Prepend (or replace) an ID3v2.3 header containing standard and TXXX workflow tags on an MP3 file."""
-    if not tags:
-        return
-    id3_bytes = _build_id3v2_bytes(tags)
-    with open(mp3_path, "rb") as f:
-        audio_data = f.read()
-
-    # Strip any existing ID3v2 tag at the start of the MP3 file before prepending ours
-    if len(audio_data) >= 10 and audio_data[:3] == b"ID3":
-        s0, s1, s2, s3 = audio_data[6], audio_data[7], audio_data[8], audio_data[9]
-        existing_size = ((s0 & 0x7F) << 21) | ((s1 & 0x7F) << 14) | ((s2 & 0x7F) << 7) | (s3 & 0x7F)
-        audio_data = audio_data[10 + existing_size :]
-
-    with open(mp3_path, "wb") as f:
-        f.write(id3_bytes + audio_data)
-
 def _write_audio_file(waveform_2d, sample_rate, out_path, file_type, compression_quality, tags):
     """Encode and write a 2D waveform tensor [C, T] to WAV, FLAC, OGG, or MP3 with metadata tags."""
     # Ensure CPU float32 numpy array shaped [T, C]
@@ -445,7 +221,7 @@ def _write_audio_file(waveform_2d, sample_rate, out_path, file_type, compression
             subtype="PCM_16",
         ) as f:
             for tag_key, tag_val in tags.items():
-                if hasattr(f, tag_key):
+                if tag_key != "thumbnail" and hasattr(f, tag_key):
                     try:
                         setattr(f, tag_key, str(tag_val))
                     except Exception:
@@ -483,6 +259,8 @@ def _write_audio_file(waveform_2d, sample_rate, out_path, file_type, compression
 
         with open(out_path, "wb") as f:
             f.write(output_buffer.getbuffer())
+
+        _inject_flac_picture_block(out_path, tags)
         return
 
     # 3. OGG encoding via PyAV (libopus with fallback to native vorbis)
@@ -507,6 +285,11 @@ def _write_audio_file(waveform_2d, sample_rate, out_path, file_type, compression
         output_buffer = io.BytesIO()
         with av.open(output_buffer, mode="w", format="ogg") as output_container:
             for k, v in tags.items():
+                if str(k).lower() == "thumbnail":
+                    pic_block = _build_flac_picture_block(str(v))
+                    if pic_block:
+                        output_container.metadata["METADATA_BLOCK_PICTURE"] = base64.b64encode(pic_block).decode("ascii")
+                    continue
                 if v is not None and str(v) != "":
                     output_container.metadata[str(k)] = str(v)
 
@@ -552,7 +335,6 @@ def _write_audio_file(waveform_2d, sample_rate, out_path, file_type, compression
         except Exception:
             pass
 
-
         # FFmpeg fallback for MP3 encoding with full ID3v2 metadata tags
         ffmpeg_bin = shutil.which("ffmpeg")
         if not ffmpeg_bin:
@@ -573,9 +355,11 @@ def _write_audio_file(waveform_2d, sample_rate, out_path, file_type, compression
                 "-b:a", f"{mp3_bitrate_kbps}k",
                 "-id3v2_version", "3",
             ]
+            cmd = [ffmpeg_bin, "-y", "-v", "error", "-i", file_path, "-c", "copy"]
             for k, v in tags.items():
-                cmd.extend(["-metadata", f"{k}={v}"])
-            cmd.append(out_path)
+                if str(k).lower() != "thumbnail":
+                    cmd.extend(["-metadata", f"{k}={v}"])
+            cmd.append(tmp_out.name)
             subprocess.run(cmd, check=True)
         finally:
             if os.path.exists(tmp_wav.name):

@@ -82,6 +82,8 @@ Load single audio files (`.wav`, `.flac`, `.ogg`, `.mp3`) from ComfyUI `input`, 
 <img src="./docs/audio%20io.jpg?raw=true" width="500" />
 </p>
 
+This workflow example demonstrates how to use **Metadata Builder** (to add a *single metadata entry*) and **Metadata Helper** (to add *up to 5 metadata entries, the current date, and a thumbnail*).
+
 ---
 
 ### 5. Metadata & Geotagging
@@ -113,13 +115,13 @@ Pause workflow execution for a configurable duration (`0.0` to `99.0` seconds) b
 
 ### Image I/O & Processing
 
-| Node Name                             | Category    | Description                                                                                              |
-|:------------------------------------- |:----------- |:-------------------------------------------------------------------------------------------------------- |
-| **Image Loader (ADN)**                | `ADN/io`    | Loads a single image from disk and extracts its embedded metadata.                                       |
-| **Batch Image Loader (ADN)**          | `ADN/io`    | Iterates over image directories with filtering, sorting, and index tracking.                             |
-| **Image Saver (ADN)**                 | `ADN/io`    | Saves images with dynamic path templates, format options, and metadata injection.                        |
-| **Image Processing (ADN)**            | `ADN/color` | Adjusts exposure, contrast, saturation, sharpness, and color channels.                                   |
-| **Image Correction Calculator (ADN)** | `ADN/color` | Computes 13 clamped restoration parameters (JSON) from pixel metrics and optional VLM scene diagnostics. |
+| Node Name                             | Category       | Description                                                                                              |
+|:------------------------------------- |:-------------- |:-------------------------------------------------------------------------------------------------------- |
+| **Image Loader (ADN)**                | `ADN/Image io` | Loads a single image from disk and extracts its embedded metadata.                                       |
+| **Batch Image Loader (ADN)**          | `ADN/Image io` | Iterates over image directories with filtering, sorting, and index tracking.                             |
+| **Image Saver (ADN)**                 | `ADN/Image io` | Saves images with dynamic path templates, format options, and metadata injection.                        |
+| **Image Processing (ADN)**            | `ADN/color`    | Adjusts exposure, contrast, saturation, sharpness, and color channels.                                   |
+| **Image Correction Calculator (ADN)** | `ADN/color`    | Computes 13 clamped restoration parameters (JSON) from pixel metrics and optional VLM scene diagnostics. |
 
 ### Audio I/O
 

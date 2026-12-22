@@ -1,15 +1,14 @@
 [project]
-name = "comfyui-adn-toolbox"
-description = "Image and audio processing, metadata/geotagging, and real-time web media viewer custom nodes for ComfyUI (ADN)"
-version = "1.0.3"
+name = "comfyui-adn-webpreview"
+description = "Turn any LAN device into a real-time remote display for ComfyUI, streaming images, videos (WebP), audio, masks, text, and JSON via WebSocket."
+version = "1.0.0"
 license = { file = "LICENSE" }
-dependencies = [] # e.g., ["numpy", "opencv-python", "soundfile", "av"] if you use external libraries
+dependencies = [ "soundfile" ]
 
 [project.urls]
-Repository = "https://github.com"
-Documentation = "https://github.com"
+Repository = "https://github.com/adnovea/comfyui-ADN-WebPreview"
 
 [tool.comfy]
 PublisherId = "adnovea"
-DisplayName = "ComfyUI-ADN-Toolbox"
+DisplayName = "ComfyUI-ADN-Webpreview"
 Icon = "https://avatars.githubusercontent.com/u/44359861?v=4" # Optional URL to your node pack icon (PNG/SVG, max 800x400px)
