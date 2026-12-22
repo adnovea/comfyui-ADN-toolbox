@@ -134,7 +134,8 @@ Pause workflow execution for a configurable duration (`0.0` to `99.0` seconds) b
 
 | Node Name                   | Category        | Description                                                                                        |
 |:--------------------------- |:--------------- |:-------------------------------------------------------------------------------------------------- |
-| **Metadata Builder (ADN)**  | `ADN/data`      | Assembles EXIF, IPTC, and GPS dictionaries for downstream export nodes.                            |
+| **Metadata Builder (ADN)**  | `ADN/data`      | Adds or updates a single metadata entry. Can be chained in series..                                |
+| **Metadata Helper(ADN)**    | `ADN/data`      | Adds up to 5 custom metadata entries, an optional current ISO date, and a JPEG thumbnail           |
 | **GetOSM Coordinate (ADN)** | `ADN/data`      | Geocodes location strings into GPS coordinates using OpenStreetMap.                                |
 | **Delay (ADN)**             | `ADN/Utilities` | Pauses workflow execution (`0.0`–`99.0` s) on any data type while supporting ComfyUI cancellation. |
 
